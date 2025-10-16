@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Hardy–Weinberg & Allele Frequency Calculator</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+  <div class="container">
+    <h2>Hardy–Weinberg & Allele Frequency Calculator</h2>
+    <p class="muted">Supports 2 or more alleles. Enter allele labels and genotype counts or percentages. The tool computes allele frequencies, expected genotype frequencies (HWE), and performs a χ² test.</p>
+
+    <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+      <label>Number of alleles:
+        <select id="numAlleles">
+          <option>2</option><option>3</option><option>4</option><option>5</option><option>6</option>
+        </select>
+      </label>
+      <button id="gen" class="btn">Generate inputs</button>
+      <label class="muted small" style="margin-left:auto">Input mode:
+        <select id="inputMode">
+          <option value="counts">Counts</option>
+          <option value="percent">Percentages</option>
+        </select>
+      </label>
+    </div>
+
+    <div id="alleleLabels" style="margin-top:12px"></div>
+    <div id="matrixWrap" style="margin-top:12px"></div>
+
+    <div style="margin-top:12px;display:flex;gap:8px">
+      <button id="calc" class="btn">Calculate</button>
+      <button id="reset" class="btn">Reset</button>
+      <div class="muted small" style="margin-left:auto">Degrees of freedom: <span id="df">—</span></div>
+    </div>
+
+    <div style="margin-top:16px" class="grid">
+      <div>
+        <div style="padding:12px;border-radius:8px;background:#f7f7fb">
+          <h3>Results</h3>
+          <p><strong>Total individuals:</strong> <span id="N">—</span></p>
+          <h4>Allele frequencies</h4>
+          <div id="alleleFreqs">—</div>
+
+          <h4 style="margin-top:8px">Genotype table (Observed vs Expected)</h4>
+          <div id="genTable">—</div>
+
+          <h4 style="margin-top:8px">Chi-square test</h4>
+          <p>χ² = <strong id="chi">—</strong> | df = <strong id="df2">—</strong> | p = <strong id="pval">—</strong></p>
+          <p id="interpret" class="muted"></p>
+        </div>
+      </div>
+
+      <div>
+        <div style="padding:12px;border-radius:8px;background:#f7f7fb">
+          <h3>Visual</h3>
+          <canvas id="hweChart" style="max-width:800px; height:400px; margin:20px auto; display:block;"></canvas>
+          <p class="muted small">Bar chart compares observed vs expected genotype frequencies under HWE.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+// Utility functions
+function createEl(tag, attrs) {
+  const el = document.createElement(tag);
+  if (attrs) for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  return el;
+}
+
+function combinations(arr) {
+  const out = [];
+  for (let i = 0; i < arr.length; i++)
+    for (let j = i; j < arr.length; j++) out.push([i, j]);
+  return out;
+}
+
+const numSel = document.getElementById('numAlleles');
+const genBtn = document.getElementById('gen');
+const matrixWrap = document.getElementById('matrixWrap');
+const alleleLabelsDiv = document.getElementById('alleleLabels');
+const calcBtn = document.getElementById('calc');
+const resetBtn = document.getElementById('reset');
+const inputModeSel = document.getElementById('inputMode');
+const Nspan = document.getElementById('N');
+const chiSpan = document.getElementById('chi');
+const dfSpan = document.getElementById('df');
+const df2Span = document.getElementById('df2');
+const pvalSpan = document.getElementById('pval');
+const alleleFreqsDiv = document.getElementById('alleleFreqs');
+const genTableDiv = document.getElementById('genTable');
+const interpretP = document.getElementById('interpret');
+let chart;
+
+function generateInputs() {
+  const k = parseInt(numSel.value, 10);
+  alleleLabelsDiv.innerHTML = '';
+  matrixWrap.innerHTML = '';
+
+  // Allele label inputs
+  const labelRow = document.createElement('div');
+  labelRow.innerHTML = '<strong>Allele labels:</strong> ';
+  for (let i = 0; i < k; i++) {
+    const inp = createEl('input', { type: 'text', value: 'A' + (i + 1), 'data-idx': i, style: 'margin:6px;width:60px;text-align:center;' });
+    labelRow.appendChild(inp);
+  }
+  alleleLabelsDiv.appendChild(labelRow);
+
+  // Genotype matrix
+  const combos = combinations(Array.from({ length: k }, (_, i) => i));
+  const mode = inputModeSel.value;
+  const table = createEl('table');
+  const thead = createEl('thead');
+  thead.innerHTML = `<tr><th>Genotype</th><th>${mode === 'counts' ? 'Count' : '%'}</th></tr>`;
+  table.appendChild(thead);
+
+  const tbody = createEl('tbody');
+  combos.forEach(pair => {
+    const tr = createEl('tr');
+    const td1 = createEl('td');
+    td1.textContent = `A${pair[0] + 1}/A${pair[1] + 1}`;
+    td1.classList.add('genoLabel');
+    const td2 = createEl('td');
+    const inp = createEl('input', { type: 'number', min: '0', value: '0', 'data-i': pair[0], 'data-j': pair[1], style: 'width:100px;' });
+    td2.appendChild(inp);
+    tr.append(td1, td2);
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+  matrixWrap.appendChild(table);
+  dfSpan.textContent = (k * (k - 1) / 2).toString();
+
+  // Update genotype names dynamically when allele labels change
+  alleleLabelsDiv.querySelectorAll('input').forEach(inp => {
+    inp.addEventListener('input', updateGenotypeLabels);
+  });
+}
+
+function updateGenotypeLabels() {
+  const alleleNames = Array.from(alleleLabelsDiv.querySelectorAll('input')).map(i => i.value.trim() || i.placeholder);
+  const rows = matrixWrap.querySelectorAll('.genoLabel');
+  const combos = combinations(Array.from({ length: alleleNames.length }, (_, i) => i));
+  rows.forEach((td, idx) => {
+    const [i, j] = combos[idx];
+    td.textContent = `${alleleNames[i]}/${alleleNames[j]}`;
+  });
+}
+
+genBtn.addEventListener('click', generateInputs);
+generateInputs();
+
+function compute() {
+  const labels = Array.from(alleleLabelsDiv.querySelectorAll('input')).map(i => i.value.trim() || i.placeholder);
+  const k = labels.length;
+  const mode = inputModeSel.value;
+  const inputs = matrixWrap.querySelectorAll('input[type=number]');
+  const counts = [];
+  let total = 0;
+  inputs.forEach(inp => {
+    const i = parseInt(inp.dataset.i), j = parseInt(inp.dataset.j);
+    const v = parseFloat(inp.value) || 0;
+    counts.push({ i, j, v });
+    total += v;
+  });
+  if (total === 0) return alert('Enter nonzero values.');
+
+  let N = mode === 'percent' ? 100 : total;
+
+  // allele counts
+  const alleleCounts = Array(k).fill(0);
+  counts.forEach(c => {
+    if (c.i === c.j) alleleCounts[c.i] += 2 * c.v;
+    else { alleleCounts[c.i] += c.v; alleleCounts[c.j] += c.v; }
+  });
+  const totalAlleles = alleleCounts.reduce((a, b) => a + b, 0);
+  const freqs = alleleCounts.map(c => c / totalAlleles);
+
+  const combos = combinations(Array.from({ length: k }, (_, i) => i));
+  const expectedFreq = {};
+  combos.forEach(([i, j]) => expectedFreq[`${i}_${j}`] = i === j ? freqs[i] ** 2 : 2 * freqs[i] * freqs[j]);
+  const expectedCounts = {};
+  combos.forEach(([i, j]) => expectedCounts[`${i}_${j}`] = expectedFreq[`${i}_${j}`] * N);
+
+  let chi2 = 0;
+  combos.forEach(([i, j]) => {
+    const key = `${i}_${j}`;
+    const O = counts.find(c => c.i === i && c.j === j)?.v || 0;
+    const E = expectedCounts[key];
+    if (E > 0) chi2 += ((O - E) ** 2) / E;
+  });
+
+  const df = (k * (k - 1)) / 2;
+  const pval = Math.exp(-0.5 * chi2); // simple approx
+  chiSpan.textContent = chi2.toFixed(4);
+  df2Span.textContent = df;
+  pvalSpan.textContent = pval.toExponential(3);
+  interpretP.textContent = pval < 0.05 ? 'Significant deviation (p < 0.05).' : 'No significant deviation (p ≥ 0.05).';
+  Nspan.textContent = N;
+
+  // Allele table
+  let html = '<table><thead><tr><th>Allele</th><th>Count</th><th>Frequency</th></tr></thead><tbody>';
+  for (let i = 0; i < k; i++) html += `<tr><td>${labels[i]}</td><td>${alleleCounts[i].toFixed(2)}</td><td>${freqs[i].toFixed(4)}</td></tr>`;
+  html += '</tbody></table>';
+  alleleFreqsDiv.innerHTML = html;
+
+  // Genotype table
+  let ghtml = '<table><thead><tr><th>Genotype</th><th>Observed</th><th>Expected</th></tr></thead><tbody>';
+  combos.forEach(([i, j]) => {
+    const key = `${i}_${j}`;
+    const O = counts.find(c => c.i === i && c.j === j)?.v || 0;
+    const E = expectedCounts[key];
+    ghtml += `<tr><td>${labels[i]}/${labels[j]}</td><td>${O.toFixed(2)}</td><td>${E.toFixed(2)}</td></tr>`;
+  });
+  ghtml += '</tbody></table>';
+  genTableDiv.innerHTML = ghtml;
+
+  // Chart
+  const labelsGen = combos.map(([i, j]) => `${labels[i]}/${labels[j]}`);
+  const obsFreqs = combos.map(([i, j]) => (counts.find(c => c.i === i && c.j === j)?.v || 0) / total);
+  const expFreqs = combos.map(([i, j]) => expectedFreq[`${i}_${j}`]);
+  const ctx = document.getElementById('hweChart').getContext('2d');
+  if (chart) chart.destroy();
+  chart = new Chart(ctx, {
+    type: 'bar',
+    data: {
+      labels: labelsGen,
+      datasets: [
+        { label: 'Observed', data: obsFreqs, backgroundColor: 'rgba(100, 200, 100, 0.7)' },
+        { label: 'Expected (HWE)', data: expFreqs, backgroundColor: 'rgba(50, 150, 50, 0.8)' }
+      ]
+    },
+    options: {
+      responsive: true,
+      plugins: { legend: { position: 'top' } },
+      scales: {
+        y: {
+          ticks: { callback: v => (v * 100).toFixed(0) + '%' },
+          beginAtZero: true
+        }
+      }
+    }
+  });
+}
+
+calcBtn.addEventListener('click', compute);
+resetBtn.addEventListener('click', () => { generateInputs(); alleleFreqsDiv.innerHTML = genTableDiv.innerHTML = '—'; Nspan.textContent = chiSpan.textContent = df2Span.textContent = pvalSpan.textContent = '—'; if (chart) chart.destroy(); });
+</script>
+</body>
+</html>
